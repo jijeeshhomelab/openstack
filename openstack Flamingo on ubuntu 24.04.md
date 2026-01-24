@@ -182,4 +182,191 @@ sudo vgs
 Expected Result:
 <img width="1148" height="95" alt="image" src="https://github.com/user-attachments/assets/86b60375-6eaf-43ea-8bb8-ed67f08fe69a" />
 
+**4. Prepare sdd (20 GB for Logs)**  
+```bash
+sudo parted /dev/sdd --script mklabel gpt
+sudo parted /dev/sdd --script mkpart primary ext4 0% 100%
+sudo mkfs.ext4 /dev/sdd1
+```
+Create mount point:
+```bash
+sudo mkdir -p /var/log
+```
+Add to /etc/fstab:  
+```bash
+echo "/dev/sdd1 /var/log ext4 defaults 0 2" | sudo tee -a /etc/fstab
+```
+Mount:
+```bash
+sudo mount -a
+```
+**5. Verify Mounts**  
+```bash
+df -h
+```
+Expected Result:
+<img width="1161" height="89" alt="image" src="https://github.com/user-attachments/assets/7a6c35de-c73e-49ee-aed6-c76baa3e37fc" />
 
+And check LVM:  
+```bash
+sudo vgs
+sudo lvs
+```
+Expected Result:
+<img width="1167" height="204" alt="image" src="https://github.com/user-attachments/assets/51376efb-da57-47ac-94dd-18c77b6267b9" />
+
+## Base OS, networking, and time sync
+
+**1.Set hostname**
+o	Ensure the hostname matches the FQDN and resolvable via dc.homelab.com..  
+```bash
+sudo hostnamectl set-hostname controller.homelab.com  # Run on controller
+sudo hostnamectl set-hostname compute.homelab.com     # Run on compute
+sudo hostnamectl set-hostname storage.homelab.com     # Run on storage
+```
+**2. Verify DNS resolution**  
+```bash
+getent hosts controller.homelab.com
+getent hosts compute.homelab.com
+getent hosts storage.homelab.com
+getent hosts dc.homelab.com
+```
+**3. Disable swap (recommended for services and libvirt)**  
+```bash
+sudo sed -i.bak '/ swap / s/^/#/' /etc/fstab
+sudo swapoff -a
+```
+**4.Time sync — Controller syncs to dc.homelab.com; others sync to Controller**  
+On Controller: chrony  
+```bash
+sudo apt update
+sudo apt install -y chrony
+
+sudo tee /etc/chrony/chrony.conf >/dev/null <<'EOF'
+server dc.homelab.com iburst
+bindaddress 172.26.0.21
+allow 172.26.0.0/24
+local stratum 10
+log measurements statistics tracking
+EOF
+
+sudo systemctl enable --now chrony
+sudo systemctl restart chrony
+```
+
+On Compute and Storage: crony  
+```bash
+sudo apt update
+sudo apt install -y chrony
+
+sudo tee /etc/chrony/chrony.conf >/dev/null <<'EOF'
+server controller.homelab.com iburst
+bindaddress 172.26.0.23
+allow 172.26.0.0/24
+log measurements statistics tracking
+EOF
+
+sudo systemctl enable --now chrony
+sudo systemctl restart chrony
+```
+Validation:  
+```bash
+Chronyc sources -v
+Chronyc tracking
+Chronyc clients
+```
+Expected Result:  
+<img width="864" height="655" alt="image" src="https://github.com/user-attachments/assets/c1e092cd-bead-45a6-a98e-eb876b20fdb3" />
+
+## Enable Flamingo packages and base dependencies (Controller)  
+
+**Cloud Archive and system dependencies**  
+```bash
+sudo apt update
+sudo apt install -y software-properties-common
+sudo add-apt-repository -y cloud-archive:flamingo
+sudo apt update
+sudo apt -y dist-upgrade
+sudo reboot
+```
+### Core services on Controller** **(MariaDB, RabbitMQ, Memcached, Etcd, keystone, Apache, Python, OpenStack clients)**  
+```bash
+sudo apt install -y mariadb-server mariadb-client
+sudo apt install -y rabbitmq-server
+sudo apt install -y memcached
+sudo apt install -y etcd-server etcd-client
+sudo apt install -y keystone apache2 libapache2-mod-wsgi-py3
+sudo apt install -y python3-pymysql python3-openstackclient
+```
+### MariaDB setup
+Update configuration file and start MariaDB  
+```bash
+sudo tee /etc/mysql/mariadb.conf.d/99-openstack.cnf >/dev/null <<'EOF'
+[mysqld]
+bind-address = 172.26.0.21
+default-storage-engine = innodb
+innodb_file_per_table = 1
+max_connections = 4096
+collation-server = utf8mb4_general_ci
+character-set-server = utf8mb4
+EOF
+sudo systemctl restart mariadb
+```
+Secure and create DB admin
+```bash
+sudo mysql -u root <<'SQL'
+CREATE USER 'openstack'@'%' IDENTIFIED BY 'Passw0rd';
+GRANT ALL PRIVILEGES ON *.* TO 'openstack'@'%' WITH GRANT OPTION;
+FLUSH PRIVILEGES;
+SQL
+sudo mysql_secure_installation
+```
+Validation
+```bash
+mysql -h controller.homelab.com -u openstack -p -e "SHOW DATABASES;"
+```
+Expected result:  
+<img width="647" height="183" alt="image" src="https://github.com/user-attachments/assets/88701466-c906-4512-95e4-600287399893" />
+
+### RabbitMQ setup
+
+Generate CA signed certificate for etcd to use https  
+
+**1. Certificate folder and permissions**  
+```bash
+sudo mkdir -p /etc/ssl/openstack/rabbitmq
+sudo groupadd openstackssl
+sudo usermod -aG openstackssl rabbitmq
+sudo chown root:openstackssl /etc/ssl/openstack
+sudo chmod 750 /etc/ssl/openstack
+sudo chown -R root:openstackssl /etc/ssl/openstack/rabbitmq
+sudo chmod 750 /etc/ssl/openstack/rabbitmq
+```
+**2. Generate CSR on Linux (controller node)**  
+```bash
+cd /etc/ssl/openstack/etcd
+openssl genrsa -out rabbitmq.key 4096
+```
+**3. Create csr.conf**  
+```bash
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
+
+[ dn ]
+CN = controller.homelab.com
+
+[ req_ext ]
+subjectAltName = @alt_names
+
+[ alt_names ]
+DNS.1 = controller.homelab.com
+IP.1  = 172.26.0.21
+```
+**4. Generate CSR:**  
+```bash
+openssl req -new -key rabbitmq.key -out rabbitmq.csr -config rabbitmq.conf
+```
