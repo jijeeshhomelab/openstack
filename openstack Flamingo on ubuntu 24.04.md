@@ -1169,7 +1169,178 @@ openstack resource provider list
 ```
 <img width="566" height="22" alt="image" src="https://github.com/user-attachments/assets/4b1468d5-fc2c-4fc5-9c6d-5b27cb1cbcba" />
 
+### Glance Deployment on Controller
 
+**1. Create the Glance database and user**  
+```bash
+sudo mysql -u root -p
+CREATE DATABASE glance;
+CREATE USER 'glance'@'controller.homelab.com' IDENTIFIED BY 'Passw0rd';
+GRANT ALL PRIVILEGES ON glance.* TO 'glance'@'controller.homelab.com' IDENTIFIED BY ' Passw0rd';
+FLUSH PRIVILEGES;
+```
+**Validation**  
+```bash
+mysql -u glance -pPassw0rd -h controller.homelab.com -e "SHOW DATABASES;"
+```
+**Expected Result:**  
+<img width="1167" height="181" alt="image" src="https://github.com/user-attachments/assets/46da24b8-f0a8-48b9-8f22-16d4c99b391a" />
+
+**Keystone User & Service**  
+
+**2. Create Glance user, assign role, and register service.**  
+```bash
+openstack user create --domain Default --password Passw0rd glance
+openstack role add --project service --user glance admin
+openstack service create --name glance --description "OpenStack Image Service" image
+```
+
+**3. Install Glance packages**  
+```bash
+sudo apt update
+sudo apt install -y glance-api python3-glanceclient
+```
+
+**4. Create directory for certificates**  
+```bash
+mkdir -p /etc/ssl/openstack/glance
+```
+
+**5. Add placement user to openstackssl group**  
+```bash
+sudo usermod -aG openstackssl glance
+```
+
+**6. Set folder permission**  
+```bash
+chown root:openstackssl /etc/ssl/openstack/glance
+chmod 750 /etc/ssl/openstack/glance
+```
+
+**7. Generate private key**  
+```bash
+cd /etc/ssl/openstack/glance
+openssl genrsa -out glance.key 4096
+```
+
+**8. Make dns aliase to resolve placement api address to internal ip 172.26.0.21**  
+```bash
+pubglance-controller.homelab.com  172.26.1.21
+intglance-controller.homelab.com  172.26.0.21
+```
+
+**9. Create csr.conf file**  
+```bash
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
+
+[ dn ]
+CN = controller.homelab.com
+
+[ req_ext ]
+subjectAltName = @alt_names
+
+[ alt_names ]
+DNS.1 = controller.homelab.com
+DNS.2 = intglance-controller.homelab.com
+DNS.3 = controller
+DNS.4 = pubglance-controller.homelab.com
+IP.1  = 172.26.0.21
+IP.2  = 172.26.1.21
+```
+
+**10. Generate CSR**  
+```bash
+openssl req -new -key glance.key -out glance.csr -config csr.conf
+```
+
+**Follow same process that is used in etcd setup to generate glance.cer file from AD.**  
+**Copy it back to /etc/ssl/openstack/glance folder**  
+
+**11. Rename the file to .crt**  
+```bash
+mv glance.cer glance.crt
+```
+
+**12. Set file permissions**  
+```bash
+sudo chmod 640 /etc/ssl/openstack/glance/glance.key
+sudo chmod 644 /etc/ssl/openstack/glance/glance.crt
+sudo chown root:openstackssl /etc/ssl/openstack/glance/glance.crt /etc/ssl/openstack/glance/glance.key
+```
+
+**13. Endpoint registration**  
+```bash
+sudo chmod 640 /etc/ssl/openstack/glance/glance.key
+sudo chmod 644 /etc/ssl/openstack/glance/glance.crt
+sudo chown root:openstackssl /etc/ssl/openstack/glance/glance.crt /etc/ssl/openstack/glance/glance.key
+```
+**Expected Result:**  
+<img width="1145" height="794" alt="image" src="https://github.com/user-attachments/assets/08703efd-84cd-4d31-8ea8-1d17c61aecd9" />
+
+**14. Validation:**  
+
+```bash
+openstack endpoint list
+```
+**Expected Result:**  
+<img width="1161" height="220" alt="image" src="https://github.com/user-attachments/assets/b390b07b-4a25-4a04-8da5-ac583b1384e4" />
+
+**15. Move glance-api.conf to back_ glance-api.conf**  
+```bash
+mv /etc/glance/glance-api.conf /etc/glance/back_glance-api.conf
+```
+
+**16. Create new glance-api.conf file and insert the following in it.**  
+```bash
+[DEFAULT]
+debug = False
+log_dir = /var/log/glance
+#bind_host = 0.0.0.0
+#bind_port = 9292
+# Enable TLS at the API layer
+use_ssl = false
+#cert_file = /etc/ssl/openstack/glance/glance.crt
+#key_file  = /etc/ssl/openstack/glance/glance.key
+
+[glance_store]
+stores = file
+default_store = file
+filesystem_store_datadir = /var/lib/glance/images
+
+[database]
+connection = mysql+pymysql://glance:Passw0rd@controller.homelab.com/glance?charset=utf8mb4
+
+[keystone_authtoken]
+www_authenticate_uri = https://intkey-controller.homelab.com:5001
+auth_url = https://intkey-controller.homelab.com:5001
+memcached_servers = controller.homelab.com:11214
+memcache_use_ssl = true
+memcache_tls_ca = /etc/ssl/openstack/ca.crt
+# Only if Memcached enforces mutual TLS:
+memcache_tls_cert = /etc/ssl/openstack/glance/glance.crt
+memcache_tls_key  = /etc/ssl/openstack/glance/glance.key
+
+auth_type = password
+project_domain_name = Default
+user_domain_name = Default
+project_name = service
+username = glance
+password = Passw0rd
+cafile = /etc/ssl/openstack/ca.crt
+
+[paste_deploy]
+flavor = keystone
+```
+
+**17. Sync the database**  
+```bash
+sudo su -s /bin/sh -c "glance-manage db_sync" glance
+```
 
 
 
