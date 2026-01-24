@@ -744,6 +744,167 @@ DNS.4 = controller
 IP.1  = 172.26.0.21
 IP.2  = 172.26.1.21
 ```
+**5. Generate CSR**  
+```bash  
+openssl req -new -key keystone.key -out keystone.csr -config csr.conf
+```
+**Generate CA certificate from dc.homelab.com by following the same step as etcd certificate generation.**  
+Copy keystone.cer into /etc/ssl/openstack/keystone and rename the file to .crt
+```bash
+mv /etc/ssl/openstack/keystone/keystone.cer  /etc/ssl/openstack/keystone/keystone.crt
+```
+**6. Set permission for the files**  
+```bash
+sudo chmod 640 /etc/ssl/openstack/keystone/keystone.key
+sudo chmod 644 /etc/ssl/openstack/keystone/keystone.crt
+sudo chown root:openstackssl /etc/ssl/openstack/keystone/keystone.crt /etc/ssl/openstack/keystone/keystone.key
+```
+**7. Validate file hashes and that should match.**  
+```bash
+openssl x509 -noout -modulus -in /etc/ssl/openstack/keystone/keystone.crt | openssl md5 
+openssl rsa -noout -modulus -in /etc/ssl/openstack/keystone/keystone.key | openssl md5
+```
+<img width="1142" height="98" alt="image" src="https://github.com/user-attachments/assets/25665ee1-bc75-4bce-bacd-3e7253dbe3cf" />
+
+**8. DB configuration for keystone**  
+```bash
+sudo mysql -u root -p <<'SQL'
+CREATE DATABASE keystone;
+
+CREATE USER 'keystone'@'controller.homelab.com' IDENTIFIED BY 'Passw0rd';
+GRANT ALL PRIVILEGES ON keystone.* TO 'keystone'@'controller.homelab.com' WITH GRANT OPTION;
+
+FLUSH PRIVILEGES;
+SQL
+```
+**9. Update keystone.conf file**  
+```bash
+sudo tee /etc/keystone/keystone.conf >/dev/null <<'EOF'
+[database]
+connection = mysql+pymysql://keystone:Passw0rd@controller.homelab.com/keystone
+
+[token]
+provider = fernet
+
+[cache]
+backend = oslo_cache.memcache_pool
+enabled = true
+memcache_servers = controller.homelab.com:11214
+use_ssl = true
+tls_ca = /etc/ssl/openstack/ca.crt
+tls_cert = /etc/ssl/openstack/keystone/keystone.crt 
+tls_key = /etc/ssl/openstack/keystone/keystone.key
+
+[DEFAULT]
+debug = false
+EOF
+```
+**10. Create the file /etc/apache2/sites-available/keystone-ssl.conf**  
+```bash
+<VirtualHost *:5000>
+    ServerName pubkey-controller.homelab.com
+    SSLEngine on
+    SSLCertificateFile /etc/ssl/openstack/keystone/keystone.crt
+    SSLCertificateKeyFile /etc/ssl/openstack/keystone/keystone.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+    WSGIDaemonProcess keystone-public processes=5 threads=1 user=keystone group=keystone display-name=%{GROUP}
+    WSGIProcessGroup keystone-public
+    WSGIScriptAlias / /usr/bin/keystone-wsgi-public
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+</VirtualHost>
+
+<VirtualHost *:5001>
+    ServerName intkey-controller.homelab.com
+    SSLEngine on
+    SSLCertificateFile /etc/ssl/openstack/keystone/keystone.crt
+    SSLCertificateKeyFile /etc/ssl/openstack/keystone/keystone.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+    WSGIDaemonProcess keystone-internal processes=5 threads=1 user=keystone group=keystone display-name=%{GROUP}
+    WSGIProcessGroup keystone-internal
+    WSGIScriptAlias / /usr/bin/keystone-wsgi-admin
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+</VirtualHost>
+```
+**11. Edit the file /etc/apache2/ports.conf and add following ports**  
+```bash
+Listen 5000
+Listen 5001
+```
+**12. Disable default keystone site and enavle ssl modules**  
+```bash
+sudo a2dissite keystone.conf
+sudo a2enmod ssl  headers
+```
+**13. Permission for the file **  
+```bash
+sudo chown root:root /etc/apache2/sites-available/keystone-ssl.conf 
+sudo chmod 644 /etc/apache2/sites-available/keystone-ssl.conf
+```
+**14. Create file /usr/bin/keystone-wsgi-admin**  
+```bash
+#!/usr/bin/python3
+from keystone.server import wsgi as keystone_wsgi
+application = keystone_wsgi.initialize_admin_application()
+```
+**15. Create file /usr/bin/keystone-wsgi-public**  
+```bash
+#!/usr/bin/python3
+from keystone.server import wsgi as keystone_wsgi
+application = keystone_wsgi.initialize_public_application()
+```
+**16. Set permission for the file **  
+```bash
+sudo chmod +x /usr/bin/keystone-wsgi-public
+sudo chmod +x /usr/bin/keystone-wsgi-admin
+```
+**17. Run database migrations & Fernet and credential setup**  
+```bash
+sudo su -s /bin/sh -c "keystone-manage db_sync" keystone
+sudo keystone-manage fernet_setup --keystone-user keystone --keystone-group keystone
+sudo keystone-manage credential_setup --keystone-user keystone --keystone-group keystone
+```
+**18. Bootstrap Keystone**  
+```bash
+sudo keystone-manage bootstrap \
+  --bootstrap-password Passw0rd \
+  --bootstrap-admin-url https://intkey-controller.homelab.com:5001/v3/ \
+  --bootstrap-public-url https://pubkey-controller.homelab.com:5000/v3/ \
+  --bootstrap-internal-url https://intkey-controller.homelab.com:5001/v3/ \
+  --bootstrap-region-id RegionOne
+```
+**19. Create ~/admin-openrc.sh with following content**  
+```bash
+export OS_PROJECT_DOMAIN_NAME=Default
+export OS_USER_DOMAIN_NAME=Default
+export OS_PROJECT_NAME=admin
+export OS_USERNAME=admin
+export OS_PASSWORD=Passw0rd
+export OS_AUTH_URL=https://intkey-controller.homelab.com:5001/v3
+export OS_IDENTITY_API_VERSION=3
+export OS_IMAGE_API_VERSION=2
+export OS_INTERFACE=public
+export OS_REGION_NAME=RegionOne
+```
+**20. export the variable**  
+```bash
+source ~/admin-openrc.sh
+```
+**21. Validation for keystone**  
+```bash
+curl -k https://pubkey-controller.homelab.com:5000/v3/
+curl -k https://intkey-controller.homelab.com:5001/v3/
+```
+**Expected Result:**  
+<img width="1150" height="103" alt="image" src="https://github.com/user-attachments/assets/0e2e1e01-32b9-4a64-b468-aa55b3aa02fd" />
+
+<img width="1153" height="164" alt="image" src="https://github.com/user-attachments/assets/167f9f9d-5961-4d2a-a040-d6a3e47d9d57" />
+
+<img width="550" height="20" alt="image" src="https://github.com/user-attachments/assets/6841b68a-2801-46f9-8843-b46b515b793a" />
+
 
 
 
