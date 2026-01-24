@@ -700,8 +700,50 @@ ETCDCTL_API=3 etcdctl \
 
 <img width="543" height="23" alt="image" src="https://github.com/user-attachments/assets/f3ef0163-d599-499c-ae5d-a3b2549c7320" />
 
+## Keystone on Controller (with Flamingo WSGI wrapper)  
 
+**1.DNS entry creation **  
+```bash
+pubkey-controller.homelab.com to resolve external access ip 172.26.1.21
+intkey-controller.homelb.com to resolve internal service access ip 172.26.0.21
+```
+**2. Certificate folder and permissions**  
+```bash
+sudo mkdir -p /etc/ssl/openstack/keystone
+sudo usermod -aG openstackssl keystone
+Note: openstackssl group already exist and set the permission for the folder /etc/ssl/openstack
 
+sudo chown -R root:openstackssl /etc/ssl/openstack/keystone
+sudo chmod 750 /etc/ssl/openstack/keystone
+```
+**3. Generate privatekey**  
+```bash
+cd /etc/ssl/openstack/keystone
+openssl genrsa -out keystone.key 4096
+```
+**4. Create csr.conf file using below content**  
+```bash   
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
+
+[ dn ]
+CN = controller.homelab.com
+
+[ req_ext ]
+subjectAltName = @alt_names
+
+[ alt_names ]
+DNS.1 = controller.homelab.com
+DNS.2 = pubkey-controller.homelab.com
+DNS.3 = intkey-controller.homelab.com
+DNS.4 = controller
+IP.1  = 172.26.0.21
+IP.2  = 172.26.1.21
+```
 
 
 
