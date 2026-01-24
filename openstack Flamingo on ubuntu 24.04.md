@@ -86,3 +86,59 @@ sudo mount -a
 Expected result:
 <img width="1167" height="156" alt="image" src="https://github.com/user-attachments/assets/ae74afd1-c17c-4045-926c-4b7596793306" />
 
+### Compute Node Disk Layout setup
+
+sda (100 GB) → OS root (/) — already used during Ubuntu installation  
+sdb (200 GB) → Nova instances (/var/lib/nova/instances)  
+sdc (20 GB) → Logs (/var/log)  
+
+**1.Verify Disks**  
+```bash
+lsblk
+```
+**2. Partition and Format sdb (200 GB for Nova)**  
+```bash
+sudo parted /dev/sdb --script mklabel gpt
+sudo parted /dev/sdb --script mkpart primary ext4 0% 100%
+sudo mkfs.ext4 /dev/sdb1
+```
+Create mount point:
+```bash
+sudo mkdir -p /var/lib/nova/instances
+```
+Add to /etc/fstab:
+```bash
+echo "/dev/sdb1 /var/lib/nova/instances ext4 defaults 0 2" | sudo tee -a /etc/fstab
+```
+Mount:
+```bash
+sudo mount -a
+```
+**3. Partition and Format sdc (20 GB for Logs)**  
+```bash
+sudo parted /dev/sdc --script mklabel gpt
+sudo parted /dev/sdc --script mkpart primary ext4 0% 100%
+sudo mkfs.ext4 /dev/sdc1
+```
+Create mount point:
+```bash
+sudo mkdir -p /var/log
+```
+Add to /etc/fstab:
+```bash
+echo "/dev/sdc1 /var/log ext4 defaults 0 2" | sudo tee -a /etc/fstab
+```
+Mount:
+```bash
+sudo mount -a
+```
+**4. Verify Mounts**
+```bash
+df -h
+```
+Expected Result:
+<img width="1136" height="77" alt="image" src="https://github.com/user-attachments/assets/cf4de3e0-c35f-43ef-93e9-e5d222bbe1d6" />
+
+
+
+
