@@ -905,6 +905,275 @@ curl -k https://intkey-controller.homelab.com:5001/v3/
 
 <img width="550" height="20" alt="image" src="https://github.com/user-attachments/assets/6841b68a-2801-46f9-8843-b46b515b793a" />
 
+### Placement Installation
+
+**1. Install placement packages**  
+```bash
+sudo apt update
+sudo apt install -y placement-api placement-common
+```
+**2. Create directory for certificates**    
+```bash
+mkdir -p /etc/ssl/openstack/placement
+```
+**3. Add placement user to openstackssl group**  
+```bash
+sudo usermod -aG openstackssl placement
+```
+**4. Set folder permission**  
+```bash
+chown root:openstackssl /etc/ssl/openstack/placement
+chmod 750 /etc/ssl/openstack/placement
+```
+**5. Generate private key**  
+```bash
+cd /etc/ssl/openstack/placement
+openssl genrsa -out placement.key 4096
+```
+**6. Make dns aliase to resolve placement api address to internal ip 172.26.0.21**  
+```bash
+intplace-controller.homelab.com  172.26.0.21
+pubplace-controller.homelab.com  172.26.1.21
+```
+**7. Create csr.conf file** 
+```bash
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
+
+[ dn ]
+CN = controller.homelab.com
+
+[ req_ext ]
+subjectAltName = @alt_names
+
+[ alt_names ]
+DNS.1 = controller.homelab.com
+DNS.2 = intplace-controller.homelab.com
+DNS.3 = controller
+DNS.4 = pubplace-controller.homelab.com
+IP.1  = 172.26.0.21
+IP.2  = 172.26.1.21
+```
+**8. Generate CSR **  
+```bash
+openssl req -new -key placement.key -out placement.csr -config csr.conf
+```
+**Follow same process that is used in etcd setup to generate placement.cer file from AD.**  
+**9. Copy it back to /etc/ssl/openstack/placement folder and Rename the file to .crt**  
+```bash
+mv placement.cer placement.crt
+```
+**10. Set file permissions**  
+```bash
+sudo chmod 640 /etc/ssl/openstack/placement/placement.key
+sudo chmod 644 /etc/ssl/openstack/placement/placement.crt
+sudo chown root:openstackssl /etc/ssl/openstack/placement/placement.crt /etc/ssl/openstack/placement/placement.key
+```
+**11. Create the placement database and grants**  
+```bash
+sudo mysql -u root -p <<'SQL'
+CREATE DATABASE placement;
+CREATE USER 'placement'@'controller.homelab.com' IDENTIFIED BY 'Passw0rd';
+GRANT ALL PRIVILEGES ON placement.* TO 'placement'@'controller.homelab.com' WITH GRANT OPTION;
+FLUSH PRIVILEGES;
+SQL
+```
+**12. Create config directories if missing**  
+```bash
+sudo install -d -m 0755 /etc/placement 
+sudo install -d -m 0755 /etc/placement/uwsgi
+```
+**13. Update placement.conf file**  
+```bash
+sudo tee /etc/placement/placement.conf > /dev/null <<'EOF'
+[DEFAULT]
+debug = False
+log_dir = /var/log/placement
+
+[api]
+# Leave defaults unless customizing request limits or workers
+
+[placement_database]
+connection = mysql+pymysql://placement:Passw0rd@controller.homelab.com/placement?charset=utf8mb4
+
+[keystone_authtoken]
+www_authenticate_uri = https://intkey-controller.homelab.com:5001
+auth_url = https://intkey-controller.homelab.com:5001
+memcached_servers = controller.homelab.com:11214
+memcache_use_ssl = true
+memcache_tls_ca = /etc/ssl/openstack/ca.crt
+memcache_tls_cert = /etc/ssl/openstack/placement/placement.crt
+memcache_tls_key  = /etc/ssl/openstack/placement/placement.key
+auth_type = password
+project_domain_name = Default
+user_domain_name = Default
+project_name = service
+username = placement
+password = Passw0rd
+verify = True
+cafile = /etc/ssl/openstack/ca.crt
+
+[oslo_policy]
+policy_file = /etc/placement/policy.yaml
+EOF
+```
+**14. Update policy.yml file**  
+```bash
+sudo tee /etc/placement/policy.yaml > /dev/null <<'EOF'
+# Use default policies; add overrides as needed.
+{}
+EOF
+```
+**15. Set folder permissions**  
+```bash
+sudo chown -R placement:placement /etc/placement
+sudo chmod 0640 /etc/placement/placement.conf
+```
+**Register placement in Keystone with HTTPS endpoints**  
+**16. Export variables **
+```bash
+source ~/admin-openrc.sh
+```
+**17. Create user ,service and grant role**  
+```bash
+openstack user create --domain Default --password Passw0rd placement
+openstack project show service || openstack project create --domain Default --description "Service Project" service
+openstack role add --project service --user placement admin
+```
+**Expected output:**  
+<img width="1158" height="322" alt="image" src="https://github.com/user-attachments/assets/c419b550-3eae-438c-868d-0ff45eefff95" />
+
+**18. Create service entry**  
+```bash
+openstack service create --name placement --description "OpenStack Placement API" placement
+```
+**Expected Result:**  
+<img width="1156" height="208" alt="image" src="https://github.com/user-attachments/assets/fe8231db-d5b5-4659-8262-686d62a458ac" />
+
+**19. Endpoint registration**  
+```bash
+openstack endpoint create --region RegionOne placement public https://pubplace-controller.homelab.com:8778 
+openstack endpoint create --region RegionOne placement internal https://intplace-controller.homelab.com:8779
+openstack endpoint create --region RegionOne placement admin https://intplace-controller.homelab.com:8779
+```
+**Expected Result:**  
+<img width="1173" height="884" alt="image" src="https://github.com/user-attachments/assets/d2ce4e46-cf08-4add-9d0f-7391e87bfbdf" />
+
+**20. Update Apache port configuration**  
+```bash
+Edit the file /etc/apache2/ports.conf and add following ports
+
+Listen 8778
+Listen 8779
+```
+
+**21. Apache configuration for placement**  
+```bash
+sudo tee /etc/apache2/sites-available/placement-ssl.conf > /dev/null <<'EOF' 
+# Public Placement endpoint
+<VirtualHost *:8778>
+    ServerName pubplace-controller.homelab.com
+    ServerAlias pubplace-controller.homelab.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/placement/placement.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/placement/placement.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+
+    # TLS hardening
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5
+    SSLHonorCipherOrder on
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+    WSGIDaemonProcess placement-public processes=2 threads=16 user=placement group=placement \
+        display-name=%{GROUP}
+    WSGIProcessGroup placement-public
+    WSGIScriptAlias / /usr/bin/placement-api
+
+    SetEnv PLACEMENT_CONFIG /etc/placement/placement.conf
+
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/placement-public-error.log
+    CustomLog /var/log/apache2/placement-public-access.log combined
+</VirtualHost>
+
+# Internal/Admin Placement endpoint
+<VirtualHost *:8779>
+    ServerName intplace-controller.homelab.com
+    ServerAlias intplace-controller.homelab.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/placement/placement.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/placement/placement.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5
+    SSLHonorCipherOrder on
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+    WSGIDaemonProcess placement-internal processes=2 threads=16 user=placement group=placement \
+        display-name=%{GROUP}
+    WSGIProcessGroup placement-internal
+    WSGIScriptAlias / /usr/bin/placement-api
+
+    SetEnv PLACEMENT_CONFIG /etc/placement/placement.conf
+
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/placement-internal-error.log
+    CustomLog /var/log/apache2/placement-internal-access.log combined
+</VirtualHost>
+EOF
+```
+
+**22. Disable default apache placement site and enable ssl one**  
+```bash
+sudo a2dissite placement-api.conf 
+sudo a2ensite placement-ssl.conf
+```
+
+**23. Populate placement database**  
+```bash
+sudo -u placement placement-manage db sync
+```
+
+**24. Reload and restart apache**  
+```bash
+sudo systemctl reload apache2
+sudo systemctl restart apache2
+```
+
+**25. Validation **  
+**Basic API check (ensure your CA chain is trusted) **  
+```bash
+curl -sS --cacert /etc/ssl/openstack/ca.crt https://pubplace-controller.homelab.com:8778/ | jq
+curl -sS --cacert /etc/ssl/openstack/ca.crt https://intplace-controller.homelab.com:8779/ | jq 
+```
+**Expected Result:**  
+<img width="1181" height="665" alt="image" src="https://github.com/user-attachments/assets/dcb51b1b-d40b-4f9e-913a-93ec0ae4e83c" />
+
+**Verify no error for the below command**
+```bash
+openstack resource provider list
+```
+<img width="566" height="22" alt="image" src="https://github.com/user-attachments/assets/4b1468d5-fc2c-4fc5-9c6d-5b27cb1cbcba" />
+
+
+
+
+
+
 
 
 
