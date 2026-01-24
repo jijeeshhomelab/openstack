@@ -1,7 +1,88 @@
+## Node Setup
+
 | Server Name             | IP Internal | IP External | CPU, RAM | Storage                     |
 |--------------------------|-------------|-------------|----------|-----------------------------|
 | Controller.homelab.com   | 172.26.0.21 | 172.26.1.21 | 4, 8 Gb  | 100Gb, 40Gb (SSD), 100Gb    |
 | Compute.homelab.com      | 172.26.0.22 | 172.26.1.22 | 4, 8 Gb  | 100Gb + 100Gb               |
 | Storage.homelab.com      | 172.26.0.23 | 172.26.1.23 | 4, 8 Gb  | 100Gb + 200Gb               |
 
-🖥️ Controller Node Disk Layout setup
+### Controller Node Disk Layout setup
+sda (100 GB) → OS root (/)
+sdb (40 GB) → MariaDB, RabbitMQ, Etcd
+sdc (100 GB) → Glance images + logs
+
+**1. Verify Disks**  
+
+```bash
+lsblk
+```
+**2. Partition and Format sdb (40 GB)**  
+   sdb1 → MariaDB (/var/lib/mysql) ~20 GB  
+   sdb2 → RabbitMQ (/var/lib/rabbitmq) ~10 GB  
+   sdb3 → Etcd (/var/lib/etcd) ~10 GB  
+
+Partition:
+```bash
+sudo parted /dev/sdb --script mklabel gpt
+sudo parted /dev/sdb --script mkpart primary ext4 0% 20GB
+sudo parted /dev/sdb --script mkpart primary ext4 20GB 30GB
+sudo parted /dev/sdb --script mkpart primary ext4 30GB 100%
+```
+Format:
+```bash
+sudo mkfs.ext4 /dev/sdb1
+sudo mkfs.ext4 /dev/sdb2
+sudo mkfs.ext4 /dev/sdb3
+```
+
+Create mount points:
+```bash
+sudo mkdir -p /var/lib/mysql /var/lib/rabbitmq /var/lib/etcd
+```
+
+Mount:
+```bash
+echo "/dev/sdb1 /var/lib/mysql ext4 defaults 0 2" | sudo tee -a /etc/fstab
+echo "/dev/sdb2 /var/lib/rabbitmq ext4 defaults 0 2" | sudo tee -a /etc/fstab
+echo "/dev/sdb3 /var/lib/etcd ext4 defaults 0 2" | sudo tee -a /etc/fstab
+sudo mount -a
+```
+
+**3. Partition and Format sdc (100 GB)**  
+Split into two partitions:  
+sdc1 → Glance images (/var/lib/glance/images) ~70 GB  
+sdc2 → Logs (/var/log) ~30 GB  
+
+Partition:
+```bash
+sudo parted /dev/sdc --script mklabel gpt
+sudo parted /dev/sdc --script mkpart primary ext4 0% 70GB
+sudo parted /dev/sdc --script mkpart primary ext4 70GB 100%
+```
+
+Format:
+```bash
+sudo mkfs.ext4 /dev/sdc1
+sudo mkfs.ext4 /dev/sdc2
+```
+
+Create mount points:
+```bash
+sudo mkdir -p /var/lib/glance/images /var/log
+```
+
+Mount:
+```bash
+echo "/dev/sdc1 /var/lib/glance/images ext4 defaults 0 2" | sudo tee -a /etc/fstab
+echo "/dev/sdc2 /var/log ext4 defaults 0 2" | sudo tee -a /etc/fstab
+sudo mount -a
+```
+
+**4. Verify Mounts**  
+```bash
+   df -h
+```
+
+Expected result:
+<img width="1167" height="156" alt="image" src="https://github.com/user-attachments/assets/ae74afd1-c17c-4045-926c-4b7596793306" />
+
