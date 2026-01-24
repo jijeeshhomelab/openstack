@@ -139,6 +139,24 @@ df -h
 Expected Result:
 <img width="1136" height="77" alt="image" src="https://github.com/user-attachments/assets/cf4de3e0-c35f-43ef-93e9-e5d222bbe1d6" />
 
+### Storage Node Disk Layout
 
+sda (100 GB) → OS root (/) — already used during Ubuntu installation  
+sdb (20 GB) → Cinder metadata (/var/lib/cinder/volumes)  
+sdc (200 GB) → Dedicated LVM PV for cinder-volumes VG (actual block storage pool)  
+sdd (20 GB) → Logs (/var/log)  
 
-
+**1. Verify Disks**
+```bash
+lsblk
+```
+**2. Prepare sdb (20 GB for Cinder metadata)**
+```bash
+sudo parted /dev/sdb --script mklabel gpt
+sudo parted /dev/sdb --script mkpart primary ext4 0% 100%
+sudo mkfs.ext4 /dev/sdb1
+```
+Create mount point:
+```bash
+sudo mkdir -p /var/lib/cinder/volumes
+```
