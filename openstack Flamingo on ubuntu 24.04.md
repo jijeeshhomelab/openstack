@@ -415,6 +415,7 @@ rabbitmqctl list_permissions -p /
 <img width="1156" height="255" alt="image" src="https://github.com/user-attachments/assets/918c28f4-3a9c-46bb-b37e-c08b545de06b" />
 
 ### Memcached setup  
+
 **1. Certificate folder and permissions**  
 ```bash
 sudo mkdir -p /etc/ssl/openstack/memcached
@@ -507,6 +508,200 @@ sudo ss -ltnp | grep 11214
 openssl s_client -connect controller.homelab.com:11214 -CAfile /etc/ssl/openstack/ca.crt
 openstack token issue
 ```
+### Etcd setup
+
+**1. Certificate folder and permissions**  
+```bash
+sudo mkdir -p /etc/ssl/openstack/etcd
+sudo groupadd openstackssl
+sudo usermod -aG openstackssl etcd
+sudo chown root:openstackssl /etc/ssl/openstack
+sudo chmod 750 /etc/ssl/openstack
+sudo chown -R root:openstackssl /etc/ssl/openstack/etcd 
+sudo chmod 750 /etc/ssl/openstack/etcd
+```
+**2. Generate CSR on Linux (controller node)**  
+```bash
+cd /etc/ssl/openstack/etcd
+openssl genrsa -out etcd.key 4096
+```
+**3. Create csr.conf**  
+```bash
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
+
+[ dn ]
+CN = controller.homelab.com
+
+[ req_ext ]
+subjectAltName = @alt_names
+
+[ alt_names ]
+DNS.1 = controller.homelab.com
+IP.1  = 172.26.0.21
+```
+**4. Generate CSR:**  
+```bash
+openssl req -new -key etcd.key -out etcd.csr -config csr.conf
+```
+**5. Transfer CSR to Windows AD CS server**  
+```bash
+scp /etc/ssl/openstack/etcd/etcd.csr administrator@dc.homelab.com:C:\Temp\
+```
+**6. Enabling a Certificate Template in AD**  
+
+Open the Certificate Templates Console
+•	Log in to your AD CS server (dc.homelab.com) with Domain Admin rights.
+•	Press Win + R, type mmc, and hit Enter.
+•	In the MMC console, go to File → Add/Remove Snap in.
+•	Select Certificate Templates and click Add → OK.
+•	This opens the Certificate Templates management console.
+
+Duplicate an Existing Template  
+•	In the Certificate Templates console, right click a template (e.g., Computer or Web Server) and choose Duplicate Template.
+•	This creates a new template you can customize.
+•	Give it a descriptive name (e.g., EtcdServerAuth).
+
+Configure Template Properties  
+•	General Tab: Set the template display name and validity period (e.g., 1 year).
+•	Request Handling Tab: Ensure “Allow private key to be exported” if you need to move keys.
+•	Subject Name Tab: Choose “Supply in the request” if you’ll generate CSRs on Linux.
+•	Extensions Tab: Ensure Server Authentication EKU is present. Add Client Authentication if etcd peers will mutually authenticate.
+•	Security Tab: Grant Enroll and Autoenroll permissions to the groups or users who will request the certificate (e.g., Domain Admins, or a service account).
+
+Publish the Template
+•	Open the Certification Authority console (certsrv.msc).
+•	Expand your CA → Certificate Templates.
+•	Right click Certificate Templates → New → Certificate Template to Issue.
+•	Select your new template (EtcdServerAuth) and click OK.
+•	The template is now enabled and available for requests.
+
+Request a Certificate Using the Template  
+•	From the AD CS web enrollment (http://dc.homelab.com/certsrv), choose Advanced Certificate Request.
+•	Paste your CSR content (etcd.csr from Linux).
+•	Select your new template (EtcdServerAuth) from the dropdown.
+•	Submit → Download the issued certificate in Base64 format.
+•	Also click on certificate chain option to download P7B file and open it to download CA certificate
+
+<img width="764" height="255" alt="image" src="https://github.com/user-attachments/assets/0cfb77d7-062a-4bbe-9755-1d09b4fc7c2e" />
+
+<img width="759" height="317" alt="image" src="https://github.com/user-attachments/assets/2d920087-e8eb-4142-ac59-f69efaa3b54d" />
+
+```bash
+Copy etcd.cer into controller at /etc/ssl/openstack/etcd
+Copy ca.cer into controller at /etc/ssl/openstack/
+```
+
+**7. Move the file to .crt **  
+```bash
+mv /etc/ssl/openstack/etcd/etcd.cer  /etc/ssl/openstack/etcd/etcd.crt
+mv /etc/ssl/openstack/ca.cer  /etc/ssl/openstack/ca.crt
+```
+**8. Set permission for the files**  
+```bash
+sudo chmod 640 /etc/ssl/openstack/etcd/etcd.key
+sudo chmod 644 /etc/ssl/openstack/etcd/etcd.crt /etc/ssl/openstack/ca.crt
+sudo chown root:openstackssl /etc/ssl/openstack/etcd/etcd.crt /etc/ssl/openstack/etcd/etcd.key
+sudo chown root:root /etc/ssl/openstack/ca.crt
+```
+**9. Validate file hashes and that should match**  
+```bash
+openssl x509 -noout -modulus -in /etc/ssl/openstack/etcd/etcd.crt | openssl md5 
+openssl rsa -noout -modulus -in /etc/ssl/openstack/etcd/etcd.key | openssl md5
+```
+**Expected result:**  
+<img width="1117" height="97" alt="image" src="https://github.com/user-attachments/assets/69389eb7-6d65-4a49-a8a4-5ea029e41ef7" />
+
+**10. Add Ubuntu trust store so all services trust it:**  
+```bash
+sudo cp ca.crt /usr/local/share/ca-certificates/dc-homelab-ca.crt
+sudo update-ca-certificates
+```
+**11. Setup writable data directory for etcd**  
+Check directory existence
+```bash
+ls -ld /var/lib/etcd/default
+```
+If its missing, create it  
+```bash
+sudo mkdir -p /var/lib/etcd/default
+sudo chown etcd:etcd /var/lib/etcd/default
+sudo chmod 700 /var/lib/etcd/default
+```
+Clean up old/corrupted data (if this is a fresh setup)  
+If you don’t need existing cluster data:  
+```bash
+sudo systemctl stop etcd
+sudo rm -rf /var/lib/etcd/default/*
+sudo chown -R etcd:etcd /var/lib/etcd
+```
+**12. Verify etcd user permissions **   
+```bash
+ps -u etcd
+```
+**13. Confirm systemd unit**    
+Check /lib/systemd/system/etcd.service or /etc/systemd/system/etcd.service.d/override.conf for:  
+```bash
+ExecStart=/usr/bin/etcd \
+  --data-dir=/var/lib/etcd/default \
+```
+**14. Edit /etc/default/etcd and insert the following lines:**  
+```bash
+ETCD_LISTEN_PEER_URLS="https://172.26.0.21:2380"
+ETCD_LISTEN_CLIENT_URLS="https://172.26.0.21:2379"
+ETCD_INITIAL_ADVERTISE_PEER_URLS="https://controller.homelab.com:2380"
+ETCD_ADVERTISE_CLIENT_URLS="https://controller.homelab.com:2379"
+ETCD_INITIAL_CLUSTER="controller=https://controller.homelab.com:2380"
+ETCD_NAME="controller"
+ETCD_CERT_FILE="/etc/ssl/openstack/etcd/etcd.crt"
+ETCD_KEY_FILE="/etc/ssl/openstack/etcd/etcd.key"
+ETCD_TRUSTED_CA_FILE="/etc/ssl/openstack/ca.crt"
+ETCD_PEER_CERT_FILE="/etc/ssl/openstack/etcd/etcd.crt"
+ETCD_PEER_KEY_FILE="/etc/ssl/openstack/etcd/etcd.key"
+ETCD_PEER_TRUSTED_CA_FILE="/etc/ssl/openstack/ca.crt"
+```
+**15. Restart etcd **  
+```bash
+sudo systemctl daemon-reexec
+sudo systemctl restart etcd
+sudo systemctl status etcd
+```
+**16. Validate with etcdctl**  
+```bash
+ETCDCTL_API=3 etcdctl \
+  --endpoints="https://controller.homelab.com:2379" \
+  --cacert=/etc/ssl/openstack/ca.crt \
+  --cert=/etc/ssl/openstack/etcd/etcd.crt \
+  --key=/etc/ssl/openstack/etcd/etcd.key \
+  endpoint health
+```
+```bash
+ETCDCTL_API=3 etcdctl \
+  --endpoints="https://controller.homelab.com:2379" \
+  --cacert=/etc/ssl/openstack/ca.crt \
+  --cert=/etc/ssl/openstack/etcd/etcd.crt \
+  --key=/etc/ssl/openstack/etcd/etcd.key \
+  member list
+```
+```bash
+ETCDCTL_API=3 etcdctl \
+  --endpoints="https://controller.homelab.com:2379" \
+  --cacert=/etc/ssl/openstack/ca.crt \
+  --cert=/etc/ssl/openstack/etcd/etcd.crt \
+  --key=/etc/ssl/openstack/etcd/etcd.key \
+  endpoint status --write-out=table
+```
+**Expected result**  
+<img width="1134" height="256" alt="image" src="https://github.com/user-attachments/assets/7305e90d-0a81-4d29-a936-214f3cfc84a4" />
+
+<img width="543" height="23" alt="image" src="https://github.com/user-attachments/assets/f3ef0163-d599-499c-ae5d-a3b2549c7320" />
+
+
+
 
 
 
