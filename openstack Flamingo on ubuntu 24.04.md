@@ -160,3 +160,26 @@ Create mount point:
 ```bash
 sudo mkdir -p /var/lib/cinder/volumes
 ```
+Add to /etc/fstab:
+```bash
+echo "/dev/sdb1 /var/lib/cinder/volumes ext4 defaults 0 2" | sudo tee -a /etc/fstab
+```
+Mount:
+```bash
+sudo mount -a
+```
+**3. Prepare sdc (200 GB for Cinder volumes VG)**  
+```bash
+sudo parted /dev/sdc --script mklabel gpt
+sudo parted /dev/sdc --script mkpart primary 0% 100%
+sudo pvcreate /dev/sdc1
+sudo vgcreate cinder-volumes /dev/sdc1
+```
+Verify:
+```bash
+sudo vgs
+```
+Expected Result:
+<img width="1148" height="95" alt="image" src="https://github.com/user-attachments/assets/86b60375-6eaf-43ea-8bb8-ed67f08fe69a" />
+
+
