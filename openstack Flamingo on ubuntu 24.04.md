@@ -370,3 +370,144 @@ IP.1  = 172.26.0.21
 ```bash
 openssl req -new -key rabbitmq.key -out rabbitmq.csr -config rabbitmq.conf
 ```
+**Generate CA certificate from dc.homelab.com ,reffer etcd certificate generation steps below.**  
+**5. Copy rabbitmq.cer into /etc/ssl/openstack/rabbitmq and rename the file to .crt**   
+```bash
+mv /etc/ssl/openstack/rabbitmq/rabbitmq.cer  /etc/ssl/openstack/rabbitmq/rabbitmq.crt
+```
+**6. Set permission for the files**  
+```bash
+sudo chmod 640 /etc/ssl/openstack/rabbitmq/rabbitmq.key
+sudo chmod 644 /etc/ssl/openstack/rabbitmq/rabbitmq.crt
+sudo chown root:openstackssl /etc/ssl/openstack/rabbitmq/rabbitmq.crt /etc/ssl/openstack/rabbitmq/rabbitmq.key
+```
+**7. Create RabbitMQ configuration file /etc/rabbitmq/rabbitmq.conf**  
+```bash
+# Listen on TLS port
+listeners.ssl.default = 5671
+
+# Certificates
+ssl_options.cacertfile = /etc/ssl/openstack/ca.crt
+ssl_options.certfile   = /etc/ssl/openstack/rabbitmq/rabbitmq.crt
+ssl_options.keyfile    = /etc/ssl/openstack/rabbitmq/rabbitmq.key
+
+# Enforce peer verification
+ssl_options.verify = verify_peer
+ssl_options.fail_if_no_peer_cert = true
+```
+**8. Restart RabbitMQ**  
+```bash
+sudo systemctl restart rabbitmq-server
+```
+**9. Create RabbitMQ application user**  
+```bash
+sudo rabbitmqctl add_user openstack Passw0rd
+sudo rabbitmqctl set_permissions openstack ".*" ".*" ".*"
+sudo rabbitmqctl set_policy ha-all "^" '{"ha-mode":"all"}'
+sudo rabbitmqctl set_user_tags openstack administrator
+```
+**10. Validation**  
+```bash
+rabbitmqctl list_users
+rabbitmqctl list_permissions -p /
+```
+**Expected Result:**  
+<img width="1156" height="255" alt="image" src="https://github.com/user-attachments/assets/918c28f4-3a9c-46bb-b37e-c08b545de06b" />
+
+### Memcached setup  
+**1. Certificate folder and permissions**  
+```bash
+sudo mkdir -p /etc/ssl/openstack/memcached
+sudo usermod -aG openstackssl memcache
+sudo chown -R root:openstackssl /etc/ssl/openstack/memcached
+sudo chmod 750 /etc/ssl/openstack/memcached
+```
+**2. Generate CSR on Linux (controller node)**  
+```bash
+cd /etc/ssl/openstack/memcached
+openssl genrsa -out memcached.key 4096
+```
+**3. Create csr.conf**  
+```bash
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
+
+[ dn ]
+CN = controller.homelab.com
+
+[ req_ext ]
+subjectAltName = @alt_names
+
+[ alt_names ]
+DNS.1 = controller.homelab.com
+IP.1  = 172.26.0.21
+```
+**4. Generate CSR:**  
+```bash
+openssl req -new -key memcached.key -out memcached.csr -config memcached.conf
+```
+**Generate CA certificate from dc.homelab.com reffer same step as etcd certificate generation.**  
+**5. Copy memcached.cer into /etc/ssl/openstack/memcached and rename the file to .crt**  
+```bash
+mv /etc/ssl/openstack/memcached/memcached.cer  /etc/ssl/openstack/memcached/memcached.crt
+```
+**6. Set permission for the files**  
+```bash
+sudo chmod 640 /etc/ssl/openstack/memcached/memcached.key
+sudo chmod 644 /etc/ssl/openstack/memcached/memcached.crt
+sudo chown root:openstackssl /etc/ssl/openstack/memcached/memcached.crt /etc/ssl/openstack/memcached/memcached.key
+```
+**7. Edit the file as below /etc/memcached.conf**  
+```bash
+# memcached default config file
+# Debian/Ubuntu package
+
+# Run as a daemon
+-d
+
+# Log output
+logfile /var/log/memcached.log
+
+# Memory allocation (MB)
+-m 64
+
+# Secure port for TLS connections
+-p 11214
+
+# Run as the memcache system user
+-u memcache
+
+# Bind to internal IP
+-l 172.26.0.21
+
+# Limit simultaneous connections
+-c 1024
+
+# Enable TLS/SSL
+-Z
+
+# TLS options: server cert, private key, CA cert, minimum TLS version
+-o ssl_chain_cert=/etc/ssl/openstack/memcached/memcached.crt,ssl_key=/etc/ssl/openstack/memcached/memcached.key,ssl_ca_cert=/etc/ssl/openstack/ca.crt,ssl_min_version=2
+
+# Use a pidfile
+-P /var/run/memcached/memcached.pid
+```
+**8. Restart services**  
+```bash
+sudo systemctl daemon-reexec 
+sudo systemctl restart memcached
+```
+**Validation**  
+```bash
+sudo ss -ltnp | grep 11214
+openssl s_client -connect controller.homelab.com:11214 -CAfile /etc/ssl/openstack/ca.crt
+openstack token issue
+```
+
+
+
+
