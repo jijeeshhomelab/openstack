@@ -1342,6 +1342,147 @@ flavor = keystone
 sudo su -s /bin/sh -c "glance-manage db_sync" glance
 ```
 
+**18. Start and enable Glance**  
+```bash
+sudo systemctl enable glance-api
+sudo systemctl restart glance-api
+sudo systemctl status glance-api
+```
+
+**19. Create file glance-ssl.conf under the path with the following content /etc/apache2/sites-available**  
+```bash
+# Public Glance endpoint
+<VirtualHost *:9292>
+    ServerName pubglance-controller.homelab.com
+    ServerAlias pubglance-controller.homelab.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/glance/glance.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/glance/glance.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+
+    # TLS hardening
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5
+    SSLHonorCipherOrder on
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+    WSGIDaemonProcess glance-public processes=2 threads=16 user=glance group=glance \
+        display-name=%{GROUP}
+    WSGIProcessGroup glance-public
+    WSGIScriptAlias / /usr/bin/glance-wsgi-api
+
+    SetEnv GLANCE_CONFIG /etc/glance/glance-api.conf
+
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/glance-public-error.log
+    CustomLog /var/log/apache2/glance-public-access.log combined
+</VirtualHost>
+
+# Internal/Admin Glance endpoint
+<VirtualHost *:9392>
+    ServerName intglance-controller.homelab.com
+    ServerAlias intglance-controller.homelab.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/glance/glance.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/glance/glance.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5
+    SSLHonorCipherOrder on
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+    WSGIDaemonProcess glance-internal processes=2 threads=16 user=glance group=glance \
+        display-name=%{GROUP}
+    WSGIProcessGroup glance-internal
+    WSGIScriptAlias / /usr/bin/glance-wsgi-api
+
+    SetEnv GLANCE_CONFIG /etc/glance/glance-api.conf
+
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/glance-internal-error.log
+    CustomLog /var/log/apache2/glance-internal-access.log combined
+</VirtualHost>
+```
+
+**20. Update Apache port configuration**  
+```bash
+Edit the file /etc/apache2/ports.conf and add following ports
+Listen 9292
+Listen 9392
+```
+
+**21. Permission for the file**  
+```bash
+sudo chown root:root /etc/apache2/sites-available/glance-ssl.conf
+sudo chmod 644 /etc/apache2/sites-available/glance-ssl.conf
+```
+
+**22. Disable default apache conf and enable ssl one**  
+```bash
+sudo a2dissite glance-api.conf 
+sudo a2ensite glance-ssl.conf
+```
+
+**23. Reload and restart apache**  
+```bash
+sudo systemctl reload apache2
+sudo systemctl restart apache2
+```
+
+**24. Validation**  
+
+**Validate ports 9292 & 9293 are listening **  
+```bash
+ss -tlnp | grep apache2
+```
+```bash
+curl -sS --cacert /etc/ssl/openstack/ca.crt https://pubglance-controller.homelab.com:9292/ | jq
+curl -sS --cacert /etc/ssl/openstack/ca.crt https://intglance-controller.homelab.com:9392| jq
+```
+
+**Download cirros image**  
+```bash
+cd /tmp
+wget https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img
+```
+
+**Import the image to glance**  
+```bash
+openstack image create \
+  --file /tmp/cirros-0.6.2-x86_64-disk.img \
+  --disk-format qcow2 \
+  --container-format bare \
+  --public \
+  cirros
+```
+
+**Verify the image**  
+```bash
+openstack image list
+```
+<img width="870" height="150" alt="image" src="https://github.com/user-attachments/assets/1180aafc-f657-4b7b-b469-2384abad97ae" />
+
+<img width="568" height="22" alt="image" src="https://github.com/user-attachments/assets/a255c957-504d-47e9-a443-e0a8e6862535" />
+
+
+
+
+
+
+
+
+
+
+
 
 
 
