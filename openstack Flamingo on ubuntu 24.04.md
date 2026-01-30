@@ -1768,7 +1768,7 @@ curl -vk https://pubnova-controller.homelab.com:8774/
 
 <img width="1191" height="330" alt="image" src="https://github.com/user-attachments/assets/e4d17add-f0f6-46c7-b9ea-3c9c5234a536" />  
 
-<img width="754" height="26" alt="image" src="https://github.com/user-attachments/assets/78e36a77-ce7f-4074-9eac-a0d944c76e0d" />
+<img width="1200" height="26" alt="image" src="https://github.com/user-attachments/assets/78e36a77-ce7f-4074-9eac-a0d944c76e0d" />
 
 
 
