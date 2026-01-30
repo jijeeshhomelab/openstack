@@ -1167,7 +1167,7 @@ curl -sS --cacert /etc/ssl/openstack/ca.crt https://intplace-controller.homelab.
 ```bash
 openstack resource provider list
 ```
-<img width="566" height="22" alt="image" src="https://github.com/user-attachments/assets/4b1468d5-fc2c-4fc5-9c6d-5b27cb1cbcba" />
+<img width="1200" height="22" alt="image" src="https://github.com/user-attachments/assets/4b1468d5-fc2c-4fc5-9c6d-5b27cb1cbcba" />
 
 ### Glance Deployment on Controller
 
