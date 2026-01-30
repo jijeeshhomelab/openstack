@@ -698,7 +698,7 @@ ETCDCTL_API=3 etcdctl \
 **Expected result**  
 <img width="1134" height="256" alt="image" src="https://github.com/user-attachments/assets/7305e90d-0a81-4d29-a936-214f3cfc84a4" />
 
-<img width="543" height="23" alt="image" src="https://github.com/user-attachments/assets/f3ef0163-d599-499c-ae5d-a3b2549c7320" />
+<img width="1200" height="23" alt="image" src="https://github.com/user-attachments/assets/f3ef0163-d599-499c-ae5d-a3b2549c7320" />
 
 ## Keystone on Controller (with Flamingo WSGI wrapper)  
 
@@ -903,7 +903,7 @@ curl -k https://intkey-controller.homelab.com:5001/v3/
 
 <img width="1153" height="164" alt="image" src="https://github.com/user-attachments/assets/167f9f9d-5961-4d2a-a040-d6a3e47d9d57" />
 
-<img width="550" height="20" alt="image" src="https://github.com/user-attachments/assets/6841b68a-2801-46f9-8843-b46b515b793a" />
+<img width="1200" height="20" alt="image" src="https://github.com/user-attachments/assets/6841b68a-2801-46f9-8843-b46b515b793a" />
 
 ### Placement Installation
 
@@ -1471,7 +1471,7 @@ openstack image list
 ```
 <img width="870" height="150" alt="image" src="https://github.com/user-attachments/assets/1180aafc-f657-4b7b-b469-2384abad97ae" />
 
-<img width="568" height="22" alt="image" src="https://github.com/user-attachments/assets/a255c957-504d-47e9-a443-e0a8e6862535" />
+<img width="1200" height="22" alt="image" src="https://github.com/user-attachments/assets/a255c957-504d-47e9-a443-e0a8e6862535" />
 
 ### Nova setup on Controller
 
