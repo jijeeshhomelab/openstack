@@ -1473,8 +1473,302 @@ openstack image list
 
 <img width="568" height="22" alt="image" src="https://github.com/user-attachments/assets/a255c957-504d-47e9-a443-e0a8e6862535" />
 
+### Nova setup on Controller
 
+**1. Database Setup**  
+```bash
+sudo mysql -u root -p
+CREATE DATABASE nova_api;
+CREATE DATABASE nova;
+GRANT ALL PRIVILEGES ON nova_api.* TO 'nova'@'controller.homelab.com'  IDENTIFIED BY 'Passw0rd'; 
+GRANT ALL PRIVILEGES ON nova.* TO 'nova'@'controller.homelab.com'  IDENTIFIED BY 'Passw0rd'; 
+CREATE DATABASE nova_cell0;
+GRANT ALL PRIVILEGES ON nova_cell0.* TO 'nova'@'controller.homelab.com' IDENTIFIED BY 'Passw0rd';
+FLUSH PRIVILEGES;
+```
 
+**Validation**  
+```bash
+mysql -u nova -pPassw0rd -h controller.homelab.com -e "SHOW DATABASES;"
+mysql -u nova -p -h controller.homelab.com nova_cell0
+```
+<img width="1170" height="159" alt="image" src="https://github.com/user-attachments/assets/86a3bd95-ca56-4663-919f-0f245c68f2ba" />
+
+**2. Keystone Service Setup**  
+```bash
+openstack user create --domain default --project service --password Passw0rd nova
+openstack role add --project service --user nova admin
+openstack service create --name nova --description "OpenStack Compute" compute
+```
+<img width="1191" height="476" alt="image" src="https://github.com/user-attachments/assets/2758b9e1-3c93-478b-83e0-ed0181c5f6f9" />
+
+**Validation**  
+```bash
+openstack user list | grep nova
+openstack role assignment list --user nova --project service
+openstack service list | grep compute
+```
+
+**3. Install nova packages**  
+```bash
+sudo apt update
+apt install nova-api nova-scheduler nova-conductor nova-novncproxy nova-compute
+```
+
+**4. Create directory for certificates**  
+```bash
+mkdir -p /etc/ssl/openstack/nova
+```
+
+5. Add nova user to openstackssl group              
+```bash
+sudo usermod -aG openstackssl nova
+```
+
+**6. Set folder permission**  
+```bash
+chown root:openstackssl /etc/ssl/openstack/nova
+chmod 750 /etc/ssl/openstack/nova
+```
+
+**7. Generate private key**  
+```bash
+cd /etc/ssl/openstack/nova
+openssl genrsa -out nova.key 4096
+```
+
+**8. Make dns aliase to resolve nova api address to internal ip 172.26.0.21**  
+```bash
+pubnova-controller.homelab.com  172.26.1.21
+intnova-controller.homelab.com  172.26.0.21
+```
+
+**9. Create csr.conf file**  
+```bash
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
+
+[ dn ]
+CN = controller.homelab.com
+
+[ req_ext ]
+subjectAltName = @alt_names
+
+[ alt_names ]
+DNS.1 = controller
+DNS.2 = controller.homelab.com
+DNS.3= intnova-controller.homelab.com
+DNS.4 = pubnova-controller.homelab.com
+DNS.5 = controller-mgmt
+DNS.6 = controller-mgmt.homelab.com
+IP.1  = 172.26.0.21
+IP.2  = 172.26.1.21
+```
+
+**10. Generate CSR**  
+```bash
+openssl req -new -key nova.key -out nova.csr -config csr.conf
+```
+
+**Follow same process that is used in etcd setup to generate nova.cer file from AD.**  
+**Copy it back to /etc/ssl/openstack/nova folder**  
+
+**11. Rename the file to .crt**  
+```bash
+mv nova.cer nova.crt
+```
+
+**12. Set file permissions**  
+```bash
+sudo chmod 640 /etc/ssl/openstack/nova/nova.key
+sudo chmod 644 /etc/ssl/openstack/nova/nova.crt
+sudo chown root:openstackssl /etc/ssl/openstack/nova/nova.crt /etc/ssl/openstack/nova/nova.key
+```
+
+**13. Endpoint registration**  
+```bash
+openstack endpoint create --region RegionOne compute public   https://pubnova-controller.homelab.com:8774/v2.1
+openstack endpoint create --region RegionOne compute internal https://intnova-controller.homelab.com:8775/v2.1
+openstack endpoint create --region RegionOne compute admin    https://intnova-controller.homelab.com:8775/v2.1
+```
+
+<img width="1152" height="605" alt="image" src="https://github.com/user-attachments/assets/8de3cc2a-259f-48e2-856d-daeda74c996e" />
+
+**Validation**  
+```bash
+openstack endpoint list |grep -i nova
+```
+<img width="1191" height="83" alt="image" src="https://github.com/user-attachments/assets/15310bde-6e0d-460c-b044-ab4fd738e12a" />  
+
+**Backup current configuration file /etc/nova/nova.conf and delete the original one.**  
+
+**14. Create new nova.conf file with following content**  
+```bash
+[DEFAULT]
+transport_url = rabbit://openstack:Passw0rd@controller.homelab.com:5671?ssl=1
+auth_strategy = keystone
+enabled_apis = osapi_compute,metadata
+my_ip = 172.26.0.21
+log_dir = /var/log/nova
+lock_path = /var/lock/nova
+state_path = /var/lib/nova
+
+[api_database]
+connection = mysql+pymysql://nova:Passw0rd@controller.homelab.com/nova_api
+
+[database]
+connection = mysql+pymysql://nova:Passw0rd@controller.homelab.com/nova
+
+[keystone_authtoken]
+www_authenticate_uri = https://pubkey-controller.homelab.com:5000
+auth_url = https://intkey-controller.homelab.com:5001
+memcached_servers = controller:11214
+memcache_use_ssl = true
+memcache_secret_key = Passw0rd
+auth_type = password
+project_domain_name = Default
+user_domain_name = Default
+project_name = service
+username = nova
+password = Passw0rd
+
+[glance]
+api_servers = https://intglance-controller.homelab.com:9392
+
+[placement]
+auth_url = https://intplace-controller.homelab.com:8779
+project_domain_name = Default
+user_domain_name = Default
+project_name = service
+username = placement
+password = Passw0rd
+region_name = RegionOne
+
+[libvirt]
+virt_type = kvm
+
+[oslo_messaging_rabbit]
+ssl = True
+ssl_ca_file = /etc/ssl/openstack/ca/ca.crt
+ssl_cert_file = /etc/ssl/openstack/nova/nova.crt
+ssl_key_file = /etc/ssl/openstack/nova/nova.key
+```
+
+**15. Create /etc/apache2/sites-available/nova-ssl.conf**  
+```bash
+# Public Nova endpoint
+<VirtualHost *:8774>
+    ServerName pubnova-controller.homelab.com
+    ServerAlias pubnova-controller.homelab.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/nova/nova.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/nova/nova.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5
+    SSLHonorCipherOrder on
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+    WSGIDaemonProcess nova-public processes=2 threads=16 user=nova group=nova display-name=%{GROUP}
+    WSGIProcessGroup nova-public
+    WSGIApplicationGroup %{GLOBAL}
+    WSGIScriptAlias / /usr/bin/nova-api-wsgi
+
+    SetEnv NOVA_CONFIG /etc/nova/nova.conf
+
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/nova-public-error.log
+    CustomLog /var/log/apache2/nova-public-access.log combined
+</VirtualHost>
+
+# Internal/Admin Nova endpoint
+<VirtualHost *:8775>
+    ServerName intnova-controller.homelab.com
+    ServerAlias intnova-controller.homelab.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/nova/nova.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/nova/nova.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5
+    SSLHonorCipherOrder on
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+    WSGIDaemonProcess nova-internal processes=2 threads=16 user=nova group=nova display-name=%{GROUP}
+    WSGIProcessGroup nova-internal
+    WSGIApplicationGroup %{GLOBAL}
+    WSGIScriptAlias / /usr/bin/nova-api-wsgi
+
+    SetEnv NOVA_CONFIG /etc/nova/nova.conf
+
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/nova-internal-error.log
+    CustomLog /var/log/apache2/nova-internal-access.log combined
+</VirtualHost>
+```
+
+**16. Set file permissions**  
+```bash
+sudo chown -R nova:nova /etc/nova 
+sudo chmod 640 /etc/nova/nova.conf
+
+sudo chown root:root /etc/apache2/sites-available/nova-ssl.conf 
+sudo chmod 644 /etc/apache2/sites-available/nova-ssl.conf
+```
+
+**17. Sync the database**  
+```bash
+su -s /bin/sh -c "nova-manage cell_v2 map_cell0" nova
+su -s /bin/sh -c "nova-manage cell_v2 create_cell --name=cell1" nova
+su -s /bin/sh -c "nova-manage api_db sync" nova
+su -s /bin/sh -c "nova-manage db sync" nova
+```
+
+**Validation**  
+```bash
+su -s /bin/sh -c "nova-manage cell_v2 list_cells" nova
+```
+
+**18. Enable ssl site and disable default one**  
+```bash
+a2ensite nova-ssl.conf
+a2dissite nova-api.conf
+```
+
+**19. Reload and restart apache**  
+```bash
+sudo systemctl reload apache2
+sudo systemctl restart apache2
+systemctl restart nova-scheduler nova-conductor nova-novncproxy
+systemctl restart nova-compute
+```
+
+**Validation**  
+
+**Validate ports 9292 & 9293 are listening **  
+
+```bash
+ss -tlnp | grep apache2
+curl -vk https://pubnova-controller.homelab.com:8774/
+```
+
+<img width="1191" height="330" alt="image" src="https://github.com/user-attachments/assets/e4d17add-f0f6-46c7-b9ea-3c9c5234a536" />  
+
+<img width="754" height="26" alt="image" src="https://github.com/user-attachments/assets/78e36a77-ce7f-4074-9eac-a0d944c76e0d" />
 
 
 
