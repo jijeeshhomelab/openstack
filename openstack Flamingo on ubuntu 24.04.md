@@ -1770,17 +1770,335 @@ curl -vk https://pubnova-controller.homelab.com:8774/
 
 <img width="1200" height="26" alt="image" src="https://github.com/user-attachments/assets/78e36a77-ce7f-4074-9eac-a0d944c76e0d" />
 
+### Neutron setup on Controller
 
+**1. Database Setup** 
+```bash
+sudo mysql -u root -p
+CREATE DATABASE neutron;
+GRANT ALL PRIVILEGES ON neutron.* TO 'neutron'@'controller.homelab.com' IDENTIFIED BY 'Passw0rd';
+FLUSH PRIVILEGES;
+```
+**Validation**
+```bash
+mysql -u neutron -pPassw0rd -h controller.homelab.com -e "SHOW DATABASES;"
+```
 
+**2. Keystone Service Setup**
+```bash
+openstack user create --domain Default --password Passw0rd neutron
+openstack role add --project service --user neutron admin
+openstack service create --name neutron --description "OpenStack Networking" network
+```
+**Validation**
+```bash
+openstack user list | grep neutron 
+openstack role assignment list --user neutron --project service
+openstack service list | grep network
+```
 
+**3. Install neutron packages**
+```bash
+sudo apt update
+sudo apt install -y neutron-server neutron-plugin-ml2 neutron-openvswitch-agent neutron-dhcp-agent neutron-metadata-agent neutron-l3-agent python3-neutronclient
+```
 
+**4. SSL Certificate generation**  
+**Create directory for certificates**
+```bash
+mkdir -p /etc/ssl/openstack/neutron
+```
+**Add neutron user to openstackssl group**              
+```bash
+sudo usermod -aG openstackssl neutron
+```
+**Set folder permission**
+```bash
+chown root:openstackssl /etc/ssl/openstack/neutron
+chmod 750 /etc/ssl/openstack/neutron
+```
+**Generate private key**
+```bash
+cd /etc/ssl/openstack/neutron
+openssl genrsa -out neutron.key 4096
+```
+**Make dns aliase to resolve neutron api address to internal ip 172.26.0.21**
+```bash
+pubneutron-controller.homelab.com 172.26.1.21
+intneutron-controller.homelab.com  172.26.0.21
+```
+**Create csr.conf file**
+```bash
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
 
+[ dn ]
+CN = controller.homelab.com
 
+[ req_ext ]
+subjectAltName = @alt_names
 
+[ alt_names ]
+DNS.1 = controller
+DNS.2 = controller.homelab.com
+DNS.3= intneutron-controller.homelab.com  
+DNS.4 = pubneutron-controller.homelab.com
+DNS.5 = controller-mgmt
+DNS.6 = controller-mgmt.homelab.com
+IP.1  = 172.26.0.21
+IP.2  = 172.26.1.21
+```
+**Generate CSR**
+```bash
+openssl req -new -key neutron.key -out neutron.csr -config csr.conf
+```
+Follow same process that is used in etcd setup to generate neutron.cer file from AD.  
+Copy it back to /etc/ssl/openstack/neutron folder
 
+**Rename the file to .crt**
+```bash
+mv neutron.cer neutron.crt
+```
+**Set file permissions**
+```bash
+sudo chmod 640 /etc/ssl/openstack/neutron/neutron.key
+sudo chmod 644 /etc/ssl/openstack/neutron/neutron.crt
+sudo chown root:openstackssl /etc/ssl/openstack/neutron/neutron.crt /etc/ssl/openstack/ neutron/neutron.key
+```
 
+**5. Endpoint registration** ** 
+```bash
+openstack endpoint create --region RegionOne network public   https://pubneutron-controller.homelab.com:9696
+openstack endpoint create --region RegionOne network internal https://intneutron-controller.homelab.com:9697
+openstack endpoint create --region RegionOne network admin    https://intneutron-controller.homelab.com:9697
+```
+**Validation**
+```bash
+openstack endpoint list |grep -i neutron
+```
+<img width="1139" height="65" alt="image" src="https://github.com/user-attachments/assets/2a1b3c2c-bfcd-4bdd-90c8-58e3d2593f60" />
 
+**6. Take backup of /etc/neutron/neutron.conf**
+```bash
+mv /etc/neutron/neutron.conf /etc/neutron/Back_neutron.conf
+```
 
+**7. Create new /etc/neutron/neutron.conf file**
+```bash
+[DEFAULT]
+core_plugin = ml2
+service_plugins = router
+allow_overlapping_ips = true
+transport_url = rabbit://openstack:Passw0rd@controller.homelab.com:5671?ssl=1
+auth_strategy = keystone
+log_dir = /var/log/neutron
+
+[database]
+connection = mysql+pymysql://neutron:Passw0rd@controller.homelab.com/neutron
+
+[keystone_authtoken]
+www_authenticate_uri = https://pubkey-controller.homelab.com:5000
+auth_url = https://intkey-controller.homelab.com:5001
+memcached_servers = controller.homelab.com:11214
+memcache_use_ssl = true
+memcache_tls_ca = /etc/ssl/openstack/ca.crt
+auth_type = password
+project_domain_name = Default
+user_domain_name = Default
+project_name = service
+username = neutron
+password = Passw0rd
+cafile = /etc/ssl/openstack/ca.crt
+
+[oslo_messaging_rabbit]
+ssl = True
+ssl_ca_file = /etc/ssl/openstack/ca/ca.crt
+ssl_cert_file = /etc/ssl/openstack/neutron/neutron.crt
+ssl_key_file = /etc/ssl/openstack/neutron/neutron.key
+```
+
+**8. Set file/folder permission**
+```bash
+sudo chown -R neutron:neutron /etc/neutron
+sudo chmod 640 /etc/neutron/neutron.conf
+```
+
+**9. Take backup for following file:**
+```bash
+mv /etc/neutron/plugins/ml2/ml2_conf.ini /etc/neutron/plugins/ml2/back_ml2_conf.ini
+mv /etc/neutron/plugins/ml2/openvswitch_agent.ini /etc/neutron/plugins/ml2/back_openvswitch_agent.ini
+```
+
+**10. Update following entries in ml2_conf.ini**
+```bash
+[ml2]
+type_drivers = flat,vlan,vxlan
+tenant_network_types = vxlan
+mechanism_drivers = openvswitch,l2population
+extension_drivers = port_security
+
+[ml2_type_flat]
+flat_networks = provider
+
+[ml2_type_vlan]
+network_vlan_ranges = provider:100:200
+
+[ml2_type_vxlan]
+vni_ranges = 1:1000
+
+[securitygroup]
+enable_ipset = true
+```
+
+**11. Update following entries in openvswitch_agent.ini**
+```bash
+[ovs]
+local_ip = 172.26.0.21
+bridge_mappings = provider:br-provider
+
+[agent]
+tunnel_types = vxlan
+l2_population = true
+prevent_arp_spoofing = true
+
+[securitygroup]
+firewall_driver = iptables_hybrid
+```
+
+**12. Create apache SSL Site (/etc/apache2/sites-available/neutron-ssl.conf)**
+```bash
+<VirtualHost *:9696>
+    ServerName pubneutron-controller.homelab.com
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/neutron/neutron.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/neutron/neutron.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5
+    SSLHonorCipherOrder on
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+    WSGIDaemonProcess neutron-public processes=2 threads=16 user=neutron group=neutron
+    WSGIProcessGroup neutron-public
+    WSGIScriptAlias / /usr/bin/neutron-api
+    SetEnv NEUTRON_CONFIG /etc/neutron/neutron.conf
+
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/neutron-public-error.log
+    CustomLog /var/log/apache2/neutron-public-access.log combined
+</VirtualHost>
+
+<VirtualHost *:9697>
+    ServerName intneutron-controller.homelab.com
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/neutron/neutron.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/neutron/neutron.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5
+    SSLHonorCipherOrder on
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+    WSGIDaemonProcess neutron-internal processes=2 threads=16 user=neutron group=neutron
+    WSGIProcessGroup neutron-internal
+    WSGIScriptAlias / /usr/bin/neutron-api
+    SetEnv NEUTRON_CONFIG /etc/neutron/neutron.conf
+
+    <Directory /usr/bin>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/neutron-internal-error.log
+    CustomLog /var/log/apache2/neutron-internal-access.log combined
+</VirtualHost>
+```
+
+**13. Update Apache Ports in /etc/apache2/port.conf**
+```bash
+Listen 9696
+Listen 9697
+```
+
+**14. Create the log directory and file with correct ownership**
+```bash
+sudo mkdir -p /var/log/neutron
+sudo touch /var/log/neutron/neutron-api.log
+sudo chown -R neutron:neutron /var/log/neutron
+sudo chmod 750 /var/log/neutron
+sudo chmod 640 /var/log/neutron/neutron-api.log
+```
+
+**15. Update permission**
+```bash
+chown root:root /etc/apache2/sites-available/neutron-ssl.conf
+chmod 644 /etc/apache2/sites-available/neutron-ssl.conf
+```
+
+**16. Disable original site and enable new one**
+```bash
+sudo a2ensite neutron-ssl.conf
+sudo a2dissite neutron-api.conf
+```
+
+**17. Reload and restart apache**
+```bash
+sudo systemctl reload apache2
+sudo systemctl restart apache2
+```
+
+**18. Database Migration**
+```bash
+sudo su -s /bin/sh -c "neutron-db-manage upgrade heads" neutron
+sudo su -s /bin/sh -c "neutron-db-manage --config-file /etc/neutron/neutron.conf \
+  --config-file /etc/neutron/plugins/ml2/ml2_conf.ini upgrade heads" neutron
+```
+
+**19. Verify Database Tables**
+```bash
+mysql -u neutron -pPassw0rd -h controller.homelab.com neutron -e "SHOW TABLES LIKE 'ml2%';"
+```
+**Expected result**
+
+root@controller://etc/ssl/openstack/neutron# mysql -u neutron -pPassw0rd -h controller.homelab.com neutron -e "SHOW TABLES LIKE 'ml2%';"  
++-------------------------------+  
+| Tables_in_neutron (ml2%)      |  
++-------------------------------+  
+| ml2_distributed_port_bindings |  
+| ml2_flat_allocations          |  
+| ml2_geneve_allocations        |  
+| ml2_geneve_endpoints          |  
+| ml2_gre_allocations           |  
+| ml2_gre_endpoints             |  
+| ml2_port_binding_levels       |  
+| ml2_port_bindings             |  
+| ml2_vlan_allocations          |  
+| ml2_vxlan_allocations         |  
+| ml2_vxlan_endpoints           |  
++-------------------------------+  
+
+**20. Start Services**
+```bash
+sudo systemctl restart neutron-openvswitch-agent neutron-dhcp-agent neutron-metadata-agent neutron-l3-agent
+sudo systemctl enable neutron-openvswitch-agent neutron-dhcp-agent neutron-metadata-agent neutron-l3-agent
+```
+**Validation**
+```bash
+ss -tlnp | grep apache2
+openstack network agent list
+curl -sS --cacert /etc/ssl/openstack/ca.crt https://pubneutron-controller.homelab.com:9696/ | jq
+curl -sS --cacert /etc/ssl/openstack/ca.crt https://intneutron-controller.homelab.com:9697/ | jq
+```
+**Expected result**
+<img width="1150" height="414" alt="image" src="https://github.com/user-attachments/assets/91db06b6-f1a2-4c99-8d8d-9cef87ea7d0d" />
+
+<img width="1200" height="36" alt="image" src="https://github.com/user-attachments/assets/4b8cafd3-873f-4478-a34c-ff261abf4ef1" />
 
 
 
