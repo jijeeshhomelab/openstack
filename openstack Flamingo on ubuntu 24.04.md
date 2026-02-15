@@ -2100,5 +2100,351 @@ curl -sS --cacert /etc/ssl/openstack/ca.crt https://intneutron-controller.homela
 
 <img width="1200" height="36" alt="image" src="https://github.com/user-attachments/assets/4b8cafd3-873f-4478-a34c-ff261abf4ef1" />
 
+### Horizon (Dashboard) on Controller
+
+**Summary**
+```bash
+Public URL: https://pubhorizon-controller.homelab.com/
+Internal health URL (optional): https://inthorizon-controller.homelab.com:8443/
+Keystone internal URL: https://intkey-controller.homelab.com:5001/v3
+Memcached (TLS): controller.homelab.com:11214
+WSGI path (Flamingo): /usr/lib/python3/dist-packages/openstack_dashboard/wsgi.py
+WEBROOT: / (Horizon mounted at root)
+```
+
+**1. Create DNS entries**
+```bash
+pubhorizon-controller.homelab.com  → 172.26.1.21  (public/browser)
+inthorizon-controller.homelab.com → 172.26.0.21  (internal/health)
+```
+
+**2. Create Horizon certificate (AD CS method)**
+
+**Create directory & permissions**
+```bash
+sudo mkdir -p /etc/ssl/openstack/horizon
+sudo usermod -aG openstackssl horizon
+sudo chown -R root:openstackssl /etc/ssl/openstack/horizon
+sudo chmod 750 /etc/ssl/openstack/horizon
+```
+
+**Generate key & CSR**
+```bash
+cd /etc/ssl/openstack/horizon
+openssl genrsa -out horizon.key 4096
+
+cat > csr.conf << 'EOF'
+[ req ]
+default_bits       = 4096
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
+
+[ dn ]
+CN = controller.homelab.com
+
+[ req_ext ]
+subjectAltName = @alt_names
+
+[ alt_names ]
+DNS.1 = controller.homelab.com
+DNS.2 = pubhorizon-controller.homelab.com
+DNS.3 = inthorizon-controller.homelab.com
+DNS.4 = controller
+IP.1  = 172.26.0.21
+IP.2  = 172.26.1.21
+EOF
+
+openssl req -new -key horizon.key -out horizon.csr -config csr.conf
+```
+
+**Sign via AD CS (same template/process as other services)**
+
+Go to http://dc.homelab.com/certsrv → Advanced request  
+Paste CSR → choose your server auth template → download Base64 cert as horizon.cer  
+Download CA chain and place as /etc/ssl/openstack/ca.crt  
+
+**Install, secure**
+```bash
+mv /etc/ssl/openstack/horizon/horizon.cer /etc/ssl/openstack/horizon/horizon.crt
+chmod 640 /etc/ssl/openstack/horizon/horizon.key
+chmod 644 /etc/ssl/openstack/horizon/horizon.crt
+chown root:openstackssl /etc/ssl/openstack/horizon/horizon.{crt,key}
+
+# Optional: publish CA into Ubuntu trust store
+sudo cp /etc/ssl/openstack/ca.crt /usr/local/share/ca-certificates/dc-homelab-ca.crt
+sudo update-ca-certificates
+```
+
+**3. Install Horizon packages**
+```bash
+sudo apt update
+sudo apt install -y openstack-dashboard python3-django-horizon
+```
+
+**4. Prepare package local path & symlink to your config**
+
+The Horizon package imports settings via the Python package path openstack_dashboard.local.local_settings. Ensure it points to /etc/openstack-dashboard/local_settings.py.
+```bash
+sudo mkdir -p /usr/lib/python3/dist-packages/openstack_dashboard/local/enabled
+sudo install -m 0644 /dev/null /usr/lib/python3/dist-packages/openstack_dashboard/local/__init__.py
+
+sudo ln -sf /etc/openstack-dashboard/local_settings.py \
+  /usr/lib/python3/dist-packages/openstack_dashboard/local/local_settings.py
+
+# Clean Python caches
+sudo find /usr/lib/python3/dist-packages/openstack_dashboard -name "__pycache__" -type d -exec rm -rf {} +
+sudo find /usr/lib/python3/dist-packages/openstack_dashboard -name "*.pyc" -delete
+```
+
+**5. Configure Horizon — /etc/openstack-dashboard/local_settings.py**
+
+Paste the file below exactly (this is your working, production configuration; do not trim):
+```bash
+# Horizon Configuration for Homelab Flamingo
+
+import os
+import ssl
+from horizon.utils import secret_key
+
+DEBUG = False
+WEBROOT = '/'
+
+ALLOWED_HOSTS = [
+    'pubhorizon-controller.homelab.com',
+    'inthorizon-controller.homelab.com',
+    'localhost',
+    '127.0.0.1',
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    'https://pubhorizon-controller.homelab.com',
+]
+
+SESSION_COOKIE_SECURE = True
+CSRF_COOKIE_SECURE = True
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+TIME_ZONE = "UTC"
+
+SECRET_KEY = secret_key.generate_or_read_from_file(
+    '/var/lib/openstack-dashboard/secret_key'
+)
+
+# ----------------------------------------------
+# TLS MEMCACHED
+# ----------------------------------------------
+TLS_CTX = ssl.create_default_context(cafile='/etc/ssl/openstack/ca.crt')
+TLS_CTX.load_cert_chain(
+    certfile='/etc/ssl/openstack/memcached/memcached.crt',
+    keyfile='/etc/ssl/openstack/memcached/memcached.key'
+)
+
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.memcached.PyMemcacheCache',
+        'LOCATION': 'controller.homelab.com:11214',
+        'TIMEOUT': 300,
+        'OPTIONS': {
+            'no_delay': True,
+            'ignore_exc': True,
+            'tls_context': TLS_CTX,
+        }
+    }
+}
+
+SESSION_ENGINE = 'django.contrib.sessions.backends.cache'
+
+# ----------------------------------------------
+# KEYSTONE
+# ----------------------------------------------
+OPENSTACK_HOST = "intkey-controller.homelab.com"
+OPENSTACK_KEYSTONE_URL = "https://intkey-controller.homelab.com:5001/v3"
+OPENSTACK_KEYSTONE_DEFAULT_DOMAIN = "Default"
+OPENSTACK_KEYSTONE_DEFAULT_ROLE = "user"
+
+OPENSTACK_ENDPOINT_TYPE = "internalURL"
+SECONDARY_ENDPOINT_TYPE = "ANY"
+
+OPENSTACK_API_VERSIONS = {
+    "identity": 3,
+    "image": 2,
+    "volume": 3,
+    "compute": 2,
+    "network": 2,
+    "placement": 1,
+}
+
+OPENSTACK_SSL_NO_VERIFY = False
+OPENSTACK_SSL_CACERT = '/etc/ssl/openstack/ca.crt'
+
+# ----------------------------------------------
+# GLANCE
+# ----------------------------------------------
+HORIZON_IMAGES_ALLOW_UPLOAD = True
+
+# ----------------------------------------------
+# NEUTRON
+# ----------------------------------------------
+OPENSTACK_NEUTRON_NETWORK = {
+    'enable_router': True,
+    'enable_quotas': True,
+    'enable_ipv6': True,
+    'enable_ha_router': True,
+    'enable_fip_topology_check': True,
+    'enable_floating_ip': True,
+    'enable_lb': False,
+    'enable_firewall': False,
+    'enable_vpn': False,
+    'supported_provider_types': ['vxlan', 'vlan', 'flat', 'gre'],
+    'supported_vnic_types': ['normal', 'direct'],
+}
+
+CONSOLE_TYPE = 'AUTO'
+```
+
+**Permissions**
+```bash
+sudo chown root:horizon /etc/openstack-dashboard/local_settings.py
+sudo chmod 640 /etc/openstack-dashboard/local_settings.py
+
+sudo chown horizon:horizon /var/lib/openstack-dashboard/secret_key
+sudo chmod 600 /var/lib/openstack-dashboard/secret_key
+```
+
+**6. Apache vhost — /etc/apache2/sites-available/horizon-ssl.conf**
+
+Paste the file below exactly (your verified working vhost; mounts Horizon at /):
+```bash
+<VirtualHost *:443>
+    ServerName pubhorizon-controller.homelab.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/horizon/horizon.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/horizon/horizon.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+
+    # Unique daemon name for public vhost
+    WSGIDaemonProcess horizon-public user=horizon group=horizon processes=2 threads=20 display-name=%{GROUP}
+    WSGIProcessGroup horizon-public
+
+    # 👇 Use the Flamingo WSGI entry point
+    WSGIScriptAlias / /usr/lib/python3/dist-packages/openstack_dashboard/wsgi.py
+
+    Alias /static /var/lib/openstack-dashboard/static
+    <Directory /var/lib/openstack-dashboard/static>
+        Require all granted
+    </Directory>
+
+    <Directory /usr/lib/python3/dist-packages/openstack_dashboard>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/horizon-public-error.log
+    CustomLog /var/log/apache2/horizon-public-access.log combined
+</VirtualHost>
+
+<VirtualHost *:8443>
+    ServerName inthorizon-controller.homelab.com
+
+    SSLEngine on
+    SSLCertificateFile      /etc/ssl/openstack/horizon/horizon.crt
+    SSLCertificateKeyFile   /etc/ssl/openstack/horizon/horizon.key
+    SSLCertificateChainFile /etc/ssl/openstack/ca.crt
+
+    # Unique daemon name for internal vhost
+    WSGIDaemonProcess horizon-internal user=horizon group=horizon processes=1 threads=10 display-name=%{GROUP}
+    WSGIProcessGroup horizon-internal
+
+    # 👇 Use the Flamingo WSGI entry point
+    WSGIScriptAlias / /usr/lib/python3/dist-packages/openstack_dashboard/wsgi.py
+
+    Alias /static /var/lib/openstack-dashboard/static
+    <Directory /var/lib/openstack-dashboard/static>
+        Require all granted
+    </Directory>
+
+    <Directory /usr/lib/python3/dist-packages/openstack_dashboard>
+        Require all granted
+    </Directory>
+
+    ErrorLog  /var/log/apache2/horizon-internal-error.log
+    CustomLog /var/log/apache2/horizon-internal-access.log combined
+</VirtualHost>
+```
+
+**Enable site & modules**
+```bash
+
+sudo a2enmod ssl headers rewrite proxy proxy_http wsgi
+sudo a2ensite horizon-ssl.conf
+
+# Ensure ports are present once in ports.conf (no duplicates):
+# 443 and 8443 must exist only once
+sudo apachectl configtest
+sudo systemctl restart apache2
+```
+Tip: Keep only one Listen 443 in /etc/apache2/ports.conf. Remove duplicates inside <IfModule ssl_module> and <IfModule mod_gnutls.c> blocks if present.
+
+**7. SSL / group permissions for Horizon to read CA & memcached TLS**
+```bash
+# Horizon process must read CA and memcached client TLS
+sudo usermod -aG openstackssl horizon
+
+sudo chgrp openstackssl /etc/ssl/openstack
+sudo chmod 750 /etc/ssl/openstack
+
+sudo chgrp openstackssl /etc/ssl/openstack/ca.crt
+sudo chmod 640 /etc/ssl/openstack/ca.crt
+
+sudo chgrp -R openstackssl /etc/ssl/openstack/memcached
+sudo chmod 750 /etc/ssl/openstack/memcached
+sudo chmod 644 /etc/ssl/openstack/memcached/memcached.crt
+sudo chmod 640 /etc/ssl/openstack/memcached/memcached.key
+
+sudo systemctl restart apache2
+```
+
+**8. If AppArmor is strict on your host, allow Apache to read the custom SSL path:**
+```bash
+echo "  /etc/ssl/openstack/** r," | sudo tee -a /etc/apparmor.d/local/usr.sbin.apache2
+sudo systemctl reload apparmor
+```
+
+**Validation**
+
+**Apache vhosts bound correctly**
+```bash
+apache2ctl -S
+ss -tlnp | egrep ':(443|8443)\s'
+```
+
+**Memcached TLS handshake**
+```bash
+openssl s_client -connect controller.homelab.com:11214 -CAfile /etc/ssl/openstack/ca.crt </dev/null | egrep 'Protocol|Cipher'
+```
+
+**Horizon login page**
+```bash
+curl -sk https://pubhorizon-controller.homelab.com/auth/login/ | head
+```
+
+**Browser**
+```bash
+Navigate to **https://pubhorizon-controller.homelab.com/** → login as admin / Passw0rd.
+```
+
+**Expected Result**
+
+<img width="1652" height="616" alt="image" src="https://github.com/user-attachments/assets/8c5f73f2-8c0a-4944-983c-3b7d456cd4c6" />
+
+<img width="1826" height="948" alt="image" src="https://github.com/user-attachments/assets/36dd0dfa-5710-43ac-b664-16f3766874f6" />
+
+<img width="1200" height="29" alt="image" src="https://github.com/user-attachments/assets/6f1fb348-dfd1-4c8d-9856-27989eb55bcc" />
+
+
+
+   
 
 
